@@ -24,3 +24,4 @@ nightly_features = [
     "binius_field/nightly_features",
     "binius_math/nightly_features",
 ]
+rayon = ["binius_maybe_rayon/rayon"]

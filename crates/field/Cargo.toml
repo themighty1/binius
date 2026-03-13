@@ -35,6 +35,7 @@ benchmark_alternative_strategies = []
 trace_multiplications = []
 default = ["nightly_features"]
 nightly_features = []
+rayon = ["binius_maybe_rayon/rayon"]
 
 [lib]
 bench = false

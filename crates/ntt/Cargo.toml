@@ -23,6 +23,9 @@ criterion.workspace = true
 lazy_static.workspace = true
 proptest.workspace = true
 
+[features]
+rayon = ["binius_maybe_rayon/rayon"]
+
 [lib]
 bench = false
 

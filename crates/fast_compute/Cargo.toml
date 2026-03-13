@@ -21,6 +21,9 @@ stackalloc = { workspace = true }
 thread_local = { workspace = true }
 tracing = { workspace = true }
 
+[features]
+rayon = ["binius_maybe_rayon/rayon"]
+
 [dev-dependencies]
 binius_compute_test_utils = { path = "../compute_test_utils", default-features = false }
 rand.workspace = true

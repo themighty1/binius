@@ -37,3 +37,4 @@ nightly_features = [
     "binius_core/nightly_features",
     "binius_hal/nightly_features",
 ]
+rayon = ["binius_maybe_rayon/rayon"]

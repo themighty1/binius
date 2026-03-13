@@ -30,6 +30,7 @@ rand.workspace = true
 [features]
 default = ["nightly_features"]
 nightly_features = ["binius_field/nightly_features"]
+rayon = ["binius_maybe_rayon/rayon"]
 
 [lib]
 bench = false

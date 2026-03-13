@@ -46,3 +46,4 @@ harness = false
 [features]
 default = ["nightly_features"]
 nightly_features = ["binius_macros/nightly_features"]
+rayon = ["binius_maybe_rayon/rayon"]
