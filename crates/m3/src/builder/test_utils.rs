@@ -144,6 +144,7 @@ pub fn validate_system_witness_with_prove_verify<U>(
 			&ccs,
 			LOG_INV_RATE,
 			SECURITY_BITS,
+			None,
 			&ccs_digest,
 			&boundaries,
 			&table_sizes,
@@ -152,13 +153,13 @@ pub fn validate_system_witness_with_prove_verify<U>(
 		)
 		.unwrap();
 
-		binius_core::constraint_system::verify::<
+		let _standalone_commitments = binius_core::constraint_system::verify::<
 			U,
 			CanonicalTowerFamily,
 			Groestl256,
 			Groestl256ByteCompression,
 			HasherChallenger<Groestl256>,
-		>(&ccs, LOG_INV_RATE, SECURITY_BITS, &ccs_digest, &boundaries, proof)
+		>(&ccs, LOG_INV_RATE, SECURITY_BITS, None, &ccs_digest, &boundaries, proof)
 		.unwrap();
 	}
 }

@@ -177,7 +177,7 @@ impl<'a, F: TowerField> EvalcheckVerifier<'a, F> {
 				}
 			}
 
-			MultilinearPolyVariant::Committed => {
+			MultilinearPolyVariant::Committed { .. } => {
 				self.committed_eval_claims.push(EvalcheckMultilinearClaim {
 					id,
 					eval_point,

@@ -436,10 +436,16 @@ fn add_oracle_for_column<F: TowerField>(
 		..
 	} = column_info;
 	match col {
-		ColumnDef::Committed { tower_level } => {
-			let oracle_id = oracles
-				.add_oracle(table_id, shape.log_values_per_row, name)
-				.committed(*tower_level);
+		ColumnDef::Committed { tower_level, group } => {
+			let oracle_id = if *group == 0 {
+				oracles
+					.add_oracle(table_id, shape.log_values_per_row, name)
+					.committed(*tower_level)
+			} else {
+				oracles
+					.add_oracle(table_id, shape.log_values_per_row, name)
+					.committed_in_group(*tower_level, *group)
+			};
 			oracle_lookup.register_regular(*column_id, oracle_id);
 		}
 		ColumnDef::Selected {

@@ -512,7 +512,7 @@ where
 
 		match multilinear.variant {
 			MultilinearPolyVariant::Transparent { .. } | MultilinearPolyVariant::Structured(_) => {}
-			MultilinearPolyVariant::Committed => {
+			MultilinearPolyVariant::Committed { .. } => {
 				self.committed_eval_claims.push(EvalcheckMultilinearClaim {
 					id: multilinear.id,
 					eval_point,

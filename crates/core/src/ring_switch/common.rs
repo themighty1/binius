@@ -85,7 +85,7 @@ impl<'a, F: TowerField> EvalClaimSystem<'a, F> {
 			MultilinearPolyOracle {
 				n_vars,
 				tower_level,
-				variant: MultilinearPolyVariant::Committed,
+				variant: MultilinearPolyVariant::Committed { .. },
 				..
 			} => n_vars + tower_level,
 			// Ignore any non-committed oracles for now, they'll be caught later in a context where
@@ -153,7 +153,7 @@ fn group_claims_by_eval_point<F: TowerField>(
 		let &MultilinearPolyOracle {
 			id,
 			tower_level,
-			variant: MultilinearPolyVariant::Committed,
+			variant: MultilinearPolyVariant::Committed { .. },
 			..
 		} = &oracles[claim.id]
 		else {

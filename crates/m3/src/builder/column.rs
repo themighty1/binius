@@ -125,6 +125,8 @@ pub struct ColumnId {
 pub enum ColumnDef<F: TowerField = B128> {
 	Committed {
 		tower_level: usize,
+		/// Commit group: 0 = default batch, 1+ = standalone commitment.
+		group: u32,
 	},
 	Selected {
 		col: ColumnId,

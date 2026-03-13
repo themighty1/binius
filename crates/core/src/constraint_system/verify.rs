@@ -1,11 +1,12 @@
 // Copyright 2024-2025 Irreducible Inc.
 
-use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, hash_map::Entry};
 
 use binius_field::{
 	BinaryField, PackedField, TowerField,
 	tower::{PackedTop, TowerFamily, TowerUnderlier},
 };
+use binius_ntt::SingleThreadedNTT;
 use binius_hash::PseudoCompressionFunction;
 use binius_math::{ArithExpr, CompositionPoly, EvaluationOrder};
 use binius_utils::{bail, checked_arithmetics::log2_ceil_usize};
@@ -56,10 +57,11 @@ pub fn verify<U, Tower, Hash, Compress, Challenger_>(
 	constraint_system: &ConstraintSystem<FExt<Tower>>,
 	log_inv_rate: usize,
 	security_bits: usize,
+	fold_arity: Option<usize>,
 	constraint_system_digest: &Output<Hash>,
 	boundaries: &[Boundary<FExt<Tower>>],
 	proof: Proof,
-) -> Result<(), Error>
+) -> Result<BTreeMap<u32, Output<Hash>>, Error>
 where
 	U: TowerUnderlier<Tower>,
 	Tower: TowerFamily,
@@ -122,17 +124,70 @@ where
 	reorder_exponents(&mut exponents, &oracles);
 
 	let merkle_scheme = BinaryMerkleTreeScheme::<_, Hash, _>::new(Compress::default());
-	let (commit_meta, oracle_to_commit_index) = piop::make_oracle_commit_meta(&oracles)?;
-	let fri_params = piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
-		&commit_meta,
-		&merkle_scheme,
-		security_bits,
-		log_inv_rate,
-	)?;
 
-	// Read polynomial commitment polynomials
+	// Per-group commit metadata
+	let (commit_groups, oracle_to_group) = piop::make_oracle_commit_meta_per_group(&oracles)?;
+
+	// --- Group 0 (default batch) ---
+	let (commit_meta, oracle_to_commit_index) = match commit_groups.get(&0) {
+		Some(meta) => (meta.commit_meta.clone(), meta.oracle_to_commit_index.clone()),
+		None => (piop::CommitMeta::new(vec![]), binius_utils::sparse_index::SparseIndex::with_capacity(0)),
+	};
+	let fri_params = match fold_arity {
+		Some(arity) => {
+			let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
+			piop::make_commit_params_with_constant_arity(
+				&ntt,
+				&commit_meta,
+				security_bits,
+				log_inv_rate,
+				arity,
+			)?
+		}
+		None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
+			&commit_meta,
+			&merkle_scheme,
+			security_bits,
+			log_inv_rate,
+		)?,
+	};
+
+	// Read group 0 commitment
 	let mut reader = transcript.message();
 	let commitment = reader.read::<Output<Hash>>()?;
+
+	// --- Non-default groups (standalone commitments) ---
+	let mut standalone_group_data: BTreeMap<u32, _> = BTreeMap::new();
+	for (&group_id, group_meta) in &commit_groups {
+		if group_id == 0 {
+			continue;
+		}
+		let sg_fri_params = match fold_arity {
+			Some(arity) => {
+				let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
+				piop::make_commit_params_with_constant_arity(
+					&ntt,
+					&group_meta.commit_meta,
+					security_bits,
+					log_inv_rate,
+					arity,
+				)?
+			}
+			None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
+				&group_meta.commit_meta,
+				&merkle_scheme,
+				security_bits,
+				log_inv_rate,
+			)?,
+		};
+		let sg_commitment = reader.read::<Output<Hash>>()?;
+		standalone_group_data.insert(group_id, (
+			group_meta.commit_meta.clone(),
+			group_meta.oracle_to_commit_index.clone(),
+			sg_fri_params,
+			sg_commitment,
+		));
+	}
 
 	let exp_challenge = transcript.sample_vec(exp::max_n_vars(&exponents, &oracles));
 
@@ -239,12 +294,27 @@ where
 		&mut transcript,
 	)?;
 
-	// Reduce committed evaluation claims to PIOP sumcheck claims
+	// Partition eval claims by commit group
+	let mut group0_eval_claims = Vec::new();
+	let mut standalone_eval_claims: BTreeMap<u32, Vec<EvalcheckMultilinearClaim<FExt<Tower>>>> = BTreeMap::new();
+	for claim in &eval_claims {
+		let group = oracle_to_group
+			.get(oracles[claim.id].id().index())
+			.copied()
+			.unwrap_or(0);
+		if group == 0 {
+			group0_eval_claims.push(claim.clone());
+		} else {
+			standalone_eval_claims.entry(group).or_default().push(claim.clone());
+		}
+	}
+
+	// --- Group 0: Ring Switch + PIOP verify (existing path) ---
 	let system = ring_switch::EvalClaimSystem::new(
 		&oracles,
 		&commit_meta,
 		&oracle_to_commit_index,
-		&eval_claims,
+		&group0_eval_claims,
 	)?;
 
 	let ring_switch::ReducedClaim {
@@ -252,7 +322,6 @@ where
 		sumcheck_claims: piop_sumcheck_claims,
 	} = ring_switch::verify(&system, &mut transcript)?;
 
-	// Prove evaluation claims using PIOP compiler
 	piop::verify(
 		&commit_meta,
 		&merkle_scheme,
@@ -263,9 +332,38 @@ where
 		&mut transcript,
 	)?;
 
+	// --- Standalone groups: Ring Switch + PIOP verify ---
+	let mut verified_standalone_commitments: BTreeMap<u32, Output<Hash>> = BTreeMap::new();
+	for (group_id, (sg_commit_meta, sg_oracle_to_commit_index, sg_fri_params, sg_commitment)) in standalone_group_data {
+		let sg_claims = standalone_eval_claims.get(&group_id)
+			.map(|v| v.as_slice())
+			.unwrap_or(&[]);
+
+		let sg_system = ring_switch::EvalClaimSystem::new(
+			&oracles,
+			&sg_commit_meta,
+			&sg_oracle_to_commit_index,
+			sg_claims,
+		)?;
+
+		let sg_reduced = ring_switch::verify(&sg_system, &mut transcript)?;
+
+		piop::verify(
+			&sg_commit_meta,
+			&merkle_scheme,
+			&sg_fri_params,
+			&sg_commitment,
+			&sg_reduced.transparents,
+			&sg_reduced.sumcheck_claims,
+			&mut transcript,
+		)?;
+
+		verified_standalone_commitments.insert(group_id, sg_commitment);
+	}
+
 	transcript.finalize()?;
 
-	Ok(())
+	Ok(verified_standalone_commitments)
 }
 
 pub fn max_n_vars_and_skip_rounds<F, Composition>(

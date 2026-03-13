@@ -1,6 +1,6 @@
 // Copyright 2024-2025 Irreducible Inc.
 
-use std::{collections::HashSet, env, iter, marker::PhantomData};
+use std::{collections::{BTreeMap, HashSet}, env, iter, marker::PhantomData};
 
 use binius_compute::{ComputeData, ComputeLayer, alloc::ComputeAllocator, cpu::CpuMemory};
 use binius_field::{
@@ -86,6 +86,7 @@ pub fn prove<
 	constraint_system: &ConstraintSystem<FExt<Tower>>,
 	log_inv_rate: usize,
 	security_bits: usize,
+	fold_arity: Option<usize>,
 	constraint_system_digest: &Output<Hash::Digest>,
 	boundaries: &[Boundary<FExt<Tower>>],
 	table_sizes: &[usize],
@@ -196,11 +197,30 @@ where
 
 	drop(witness_span);
 
-	// Commit polynomials
+	// Commit polynomials (per commit group)
 	let merkle_prover = BinaryMerkleTreeProver::<_, Hash, _>::new(Compress::default());
 	let merkle_scheme = merkle_prover.scheme();
 
-	let (commit_meta, oracle_to_commit_index) = piop::make_oracle_commit_meta(&oracles)?;
+	let (commit_groups, oracle_to_group) = piop::make_oracle_commit_meta_per_group(&oracles)?;
+
+	// Commit each group separately, storing per-group data for later use.
+	// Group IDs are written in sorted order so the verifier can reconstruct them deterministically.
+	let commit_span =
+		tracing::info_span!("[phase] Commit", phase = "commit", perfetto_category = "phase.main")
+			.entered();
+
+	// For now, collect group 0 data separately (it's the main batch, backward compat path)
+	// and handle additional groups after.
+	let group0_meta = commit_groups.get(&0);
+
+	// --- Group 0 (default batch) ---
+	let (commit_meta, oracle_to_commit_index) = match group0_meta {
+		Some(meta) => (meta.commit_meta.clone(), meta.oracle_to_commit_index.clone()),
+		None => {
+			// No group 0 columns — create empty CommitMeta
+			(piop::CommitMeta::new(vec![]), binius_utils::sparse_index::SparseIndex::with_capacity(0))
+		}
+	};
 	let committed_multilins = piop::collect_committed_witnesses::<U, _>(
 		&commit_meta,
 		&oracle_to_commit_index,
@@ -208,30 +228,89 @@ where
 		&witness,
 	)?;
 
-	let fri_params = piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
-		&commit_meta,
-		merkle_scheme,
-		security_bits,
-		log_inv_rate,
-	)?;
+	let fri_params = match fold_arity {
+		Some(arity) => {
+			let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
+			piop::make_commit_params_with_constant_arity(
+				&ntt,
+				&commit_meta,
+				security_bits,
+				log_inv_rate,
+				arity,
+			)?
+		}
+		None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
+			&commit_meta,
+			merkle_scheme,
+			security_bits,
+			log_inv_rate,
+		)?,
+	};
 	let ntt = SingleThreadedNTT::with_subspace(fri_params.rs_code().subspace())?
 		.precompute_twiddles()
 		.multithreaded();
 
-	let commit_span =
-		tracing::info_span!("[phase] Commit", phase = "commit", perfetto_category = "phase.main")
-			.entered();
 	let CommitOutput {
 		commitment,
 		committed,
 		codeword,
 	} = piop::commit(&fri_params, &ntt, &merkle_prover, &committed_multilins)?;
-	emit_max_rss();
-	drop(commit_span);
 
-	// Observe polynomial commitment
+	// Observe group 0 polynomial commitment
 	let mut writer = transcript.message();
 	writer.write(&commitment);
+
+	// --- Non-default groups (standalone commitments) ---
+	// For each non-default group, commit separately and write commitment to transcript.
+	// These commitments are extractable public values.
+	let mut standalone_group_data: BTreeMap<u32, _> = BTreeMap::new();
+	for (&group_id, group_meta) in &commit_groups {
+		if group_id == 0 {
+			continue;
+		}
+		let sg_committed_multilins = piop::collect_committed_witnesses::<U, _>(
+			&group_meta.commit_meta,
+			&group_meta.oracle_to_commit_index,
+			&oracles,
+			&witness,
+		)?;
+		let sg_fri_params = match fold_arity {
+			Some(arity) => {
+				let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
+				piop::make_commit_params_with_constant_arity(
+					&ntt,
+					&group_meta.commit_meta,
+					security_bits,
+					log_inv_rate,
+					arity,
+				)?
+			}
+			None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
+				&group_meta.commit_meta,
+				merkle_scheme,
+				security_bits,
+				log_inv_rate,
+			)?,
+		};
+		let sg_ntt = SingleThreadedNTT::with_subspace(sg_fri_params.rs_code().subspace())?
+			.precompute_twiddles()
+			.multithreaded();
+		let sg_commit_output = piop::commit(&sg_fri_params, &sg_ntt, &merkle_prover, &sg_committed_multilins)?;
+
+		writer.write(&sg_commit_output.commitment);
+
+		standalone_group_data.insert(group_id, (
+			group_meta.commit_meta.clone(),
+			group_meta.oracle_to_commit_index.clone(),
+			sg_committed_multilins,
+			sg_fri_params,
+			sg_ntt,
+			sg_commit_output,
+		));
+	}
+
+	emit_max_rss();
+	drop(commit_span);
 
 	let exp_span = tracing::info_span!(
 		"[phase] Exponentiation",
@@ -527,12 +606,27 @@ where
 		backend,
 	)?;
 
-	// Reduce committed evaluation claims to PIOP sumcheck claims
+	// Partition eval claims by commit group
+	let mut group0_eval_claims = Vec::new();
+	let mut standalone_eval_claims: BTreeMap<u32, Vec<EvalcheckMultilinearClaim<FExt<Tower>>>> = BTreeMap::new();
+	for claim in &eval_claims {
+		let group = oracle_to_group
+			.get(oracles[claim.id].id().index())
+			.copied()
+			.unwrap_or(0);
+		if group == 0 {
+			group0_eval_claims.push(claim.clone());
+		} else {
+			standalone_eval_claims.entry(group).or_default().push(claim.clone());
+		}
+	}
+
+	// --- Group 0: Ring Switch + PIOP (existing path) ---
 	let system = ring_switch::EvalClaimSystem::new(
 		&oracles,
 		&commit_meta,
 		&oracle_to_commit_index,
-		&eval_claims,
+		&group0_eval_claims,
 	)?;
 
 	emit_max_rss();
@@ -565,7 +659,7 @@ where
 	emit_max_rss();
 	drop(ring_switch_span);
 
-	// Prove evaluation claims using PIOP compiler
+	// Prove evaluation claims using PIOP compiler (group 0)
 	let piop_compiler_span = tracing::info_span!(
 		"[phase] PIOP Compiler",
 		phase = "piop_compiler",
@@ -588,6 +682,44 @@ where
 	)?;
 	emit_max_rss();
 	drop(piop_compiler_span);
+
+	// --- Standalone groups: Ring Switch + PIOP ---
+	for (group_id, (sg_commit_meta, sg_oracle_to_commit_index, sg_committed_multilins, sg_fri_params, sg_ntt, sg_commit_output)) in standalone_group_data {
+		let sg_claims = standalone_eval_claims.get(&group_id)
+			.map(|v| v.as_slice())
+			.unwrap_or(&[]);
+
+		let sg_system = ring_switch::EvalClaimSystem::new(
+			&oracles,
+			&sg_commit_meta,
+			&sg_oracle_to_commit_index,
+			sg_claims,
+		)?;
+
+		let sg_reduced = ring_switch::prove(
+			&sg_system,
+			sg_committed_multilins.as_slice(),
+			&mut transcript,
+			MemoizedData::new(),
+			hal,
+			dev_alloc,
+			host_alloc,
+		)?;
+
+		piop::prove(
+			compute_data,
+			&sg_fri_params,
+			&sg_ntt,
+			&merkle_prover,
+			&sg_commit_meta,
+			sg_commit_output.committed,
+			&sg_commit_output.codeword,
+			&sg_committed_multilins,
+			sg_reduced.transparents,
+			&sg_reduced.sumcheck_claims,
+			&mut transcript,
+		)?;
+	}
 
 	let proof = Proof {
 		transcript: transcript.finalize(),

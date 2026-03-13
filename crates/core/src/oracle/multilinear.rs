@@ -67,6 +67,16 @@ impl<F: TowerField> MultilinearOracleSetAddition<'_, F> {
 		self.add_committed_with_name(n_vars, tower_level, name)
 	}
 
+	pub fn committed_in_group(
+		mut self,
+		n_vars: usize,
+		tower_level: usize,
+		group: u32,
+	) -> OracleId {
+		let name = self.name.take();
+		self.add_committed_with_name_and_group(n_vars, tower_level, name, group)
+	}
+
 	pub fn committed_multiple<const N: usize>(
 		mut self,
 		n_vars: usize,
@@ -330,12 +340,22 @@ impl<F: TowerField> MultilinearOracleSetAddition<'_, F> {
 		tower_level: usize,
 		name: Option<String>,
 	) -> OracleId {
+		self.add_committed_with_name_and_group(n_vars, tower_level, name, 0)
+	}
+
+	fn add_committed_with_name_and_group(
+		&mut self,
+		n_vars: usize,
+		tower_level: usize,
+		name: Option<String>,
+		group: u32,
+	) -> OracleId {
 		let oracle = |oracle_id: OracleId| MultilinearPolyOracle {
 			id: oracle_id,
 			n_vars,
 			tower_level,
 			name: name.clone(),
-			variant: MultilinearPolyVariant::Committed,
+			variant: MultilinearPolyVariant::Committed { group },
 		};
 
 		self.mut_ref.add_to_set(oracle)
@@ -583,7 +603,7 @@ pub struct MultilinearPolyOracle<F: TowerField> {
 
 #[derive(Debug, Clone, PartialEq, Eq, SerializeBytes)]
 pub enum MultilinearPolyVariant<F: TowerField> {
-	Committed,
+	Committed { group: u32 },
 	Transparent(TransparentPolyOracle<F>),
 	/// A structured virtual polynomial is one that can be evaluated succinctly by a verifier.
 	///
@@ -607,7 +627,15 @@ pub enum MultilinearPolyVariant<F: TowerField> {
 impl<F: TowerField> MultilinearPolyVariant<F> {
 	/// Returns true if this multilinear polynomial variant is committed, as opposed to virtual.
 	pub fn is_committed(&self) -> bool {
-		matches!(self, Self::Committed)
+		matches!(self, Self::Committed { .. })
+	}
+
+	/// Returns the commit group if this is a committed polynomial.
+	pub fn commit_group(&self) -> Option<u32> {
+		match self {
+			Self::Committed { group } => Some(*group),
+			_ => None,
+		}
 	}
 }
 
@@ -620,7 +648,7 @@ impl DeserializeBytes for MultilinearPolyVariant<BinaryField128b> {
 		Self: Sized,
 	{
 		Ok(match u8::deserialize(&mut buf, mode)? {
-			0 => Self::Committed,
+			0 => Self::Committed { group: u32::deserialize(&mut buf, mode)? },
 			1 => Self::Transparent(DeserializeBytes::deserialize(buf, mode)?),
 			2 => Self::Structured(DeserializeBytes::deserialize(buf, mode)?),
 			3 => Self::Repeating {
@@ -951,7 +979,7 @@ impl<F: TowerField> MultilinearPolyOracle<F> {
 		match self.variant {
 			MultilinearPolyVariant::Transparent(_) => "Transparent",
 			MultilinearPolyVariant::Structured(_) => "Structured",
-			MultilinearPolyVariant::Committed => "Committed",
+			MultilinearPolyVariant::Committed { .. } => "Committed",
 			MultilinearPolyVariant::Repeating { .. } => "Repeating",
 			MultilinearPolyVariant::Projected(_) => "Projected",
 			MultilinearPolyVariant::Shifted(_) => "Shifted",

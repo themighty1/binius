@@ -45,7 +45,7 @@ pub enum ProjectionVariant {
 
 #[derive(Debug, Clone, PartialEq, Eq, SerializeBytes)]
 pub enum SymbolicMultilinearPolyVariant<F: TowerField> {
-	Committed,
+	Committed { group: u32 },
 	Transparent(TransparentPolyOracle<F>),
 	/// A structured virtual polynomial is one that can be evaluated succinctly by a verifier.
 	///
@@ -103,7 +103,7 @@ impl DeserializeBytes for SymbolicMultilinearPolyVariant<BinaryField128b> {
 		Self: Sized,
 	{
 		Ok(match u8::deserialize(&mut buf, mode)? {
-			0 => Self::Committed,
+			0 => Self::Committed { group: u32::deserialize(&mut buf, mode)? },
 			1 => Self::Transparent(DeserializeBytes::deserialize(buf, mode)?),
 			2 => Self::Structured(DeserializeBytes::deserialize(buf, mode)?),
 			3 => Self::Repeating {
@@ -253,7 +253,7 @@ fn instantiate_oracle_variant<F: TowerField>(
 	use self::{MultilinearPolyVariant as Sized, SymbolicMultilinearPolyVariant as Symbolic};
 
 	let variant = match &oracle.variant {
-		Symbolic::Committed => MultilinearPolyVariant::Committed,
+		Symbolic::Committed { group } => MultilinearPolyVariant::Committed { group: *group },
 		Symbolic::Transparent(transparent_poly_oracle) => {
 			Sized::Transparent(transparent_poly_oracle.clone())
 		}
@@ -367,6 +367,11 @@ impl<'a, F: TowerField> Builder<'a, F> {
 	pub fn committed(mut self, tower_level: usize) -> OracleId {
 		let name = self.name.take();
 		self.add_committed_with_name(tower_level, name)
+	}
+
+	pub fn committed_in_group(mut self, tower_level: usize, group: u32) -> OracleId {
+		let name = self.name.take();
+		self.add_committed_with_name_and_group(tower_level, name, group)
 	}
 
 	pub fn committed_multiple<const N: usize>(mut self, tower_level: usize) -> [OracleId; N] {
@@ -582,13 +587,22 @@ impl<'a, F: TowerField> Builder<'a, F> {
 	}
 
 	fn add_committed_with_name(&mut self, tower_level: usize, name: Option<String>) -> OracleId {
+		self.add_committed_with_name_and_group(tower_level, name, 0)
+	}
+
+	fn add_committed_with_name_and_group(
+		&mut self,
+		tower_level: usize,
+		name: Option<String>,
+		group: u32,
+	) -> OracleId {
 		let oracle = |oracle_id: OracleId| SymbolicMultilinearOracle {
 			id: oracle_id,
 			table_id: self.table_id,
 			log_values_per_row: self.log_values_per_row,
 			tower_level,
 			name: name.clone(),
-			variant: SymbolicMultilinearPolyVariant::Committed,
+			variant: SymbolicMultilinearPolyVariant::Committed { group },
 		};
 
 		self.mut_ref.add_to_set(oracle)

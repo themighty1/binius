@@ -125,6 +125,29 @@ impl<'a, F: TowerField> TableBuilder<'a, F> {
 			self.namespaced_name(name),
 			ColumnDef::Committed {
 				tower_level: FSub::TOWER_LEVEL,
+				group: 0,
+			},
+		)
+	}
+
+	/// Adds a committed column in a specific commit group.
+	///
+	/// Group 0 is the default batch commitment. Groups 1+ are standalone commitments
+	/// whose Merkle roots are individually extractable from the proof.
+	pub fn add_committed_in_group<FSub, const VALUES_PER_ROW: usize>(
+		&mut self,
+		name: impl ToString,
+		group: u32,
+	) -> Col<FSub, VALUES_PER_ROW>
+	where
+		FSub: TowerField,
+		F: ExtensionField<FSub>,
+	{
+		self.table.new_column(
+			self.namespaced_name(name),
+			ColumnDef::Committed {
+				tower_level: FSub::TOWER_LEVEL,
+				group,
 			},
 		)
 	}

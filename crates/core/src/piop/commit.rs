@@ -1,5 +1,7 @@
 // Copyright 2024-2025 Irreducible Inc.
 
+use std::collections::BTreeMap;
+
 use binius_field::{
 	TowerField,
 	as_packed_field::{PackScalar, PackedType},
@@ -13,36 +15,46 @@ use crate::{
 	witness::{MultilinearExtensionIndex, MultilinearWitness},
 };
 
+/// Per-group commit metadata and oracle-to-commit-index mapping.
+#[derive(Debug)]
+pub struct CommitGroupMeta {
+	pub commit_meta: CommitMeta,
+	pub oracle_to_commit_index: SparseIndex<usize>,
+}
+
 /// Indexes the committed oracles in a [`MultilinearOracleSet`] and returns:
 ///
 /// 1. a [`CommitMeta`] struct that stores information about the committed polynomials
 /// 2. a sparse index mapping oracle IDs to committed IDs in the commit metadata
+///
+/// This is the original single-group function. It treats all committed oracles as belonging
+/// to one batch regardless of their commit group.
 pub fn make_oracle_commit_meta<F: TowerField>(
 	oracles: &MultilinearOracleSet<F>,
 ) -> Result<(CommitMeta, SparseIndex<usize>), Error> {
-	// We need to construct two structures:
-	//
-	// 1) the commit metadata structure, which depends on the counts of the number of multilinears
-	//    per number of packed variables
-	// 2) a sparse index mapping oracle IDs to IDs in the commit metadata
-	//
-	// We will construct the two indices in two passes. On the first pass, we count the number of
-	// multilinears and assign for each oracle the index of the oracle in the bucket of oracles
-	// with the same number of packed variables. On the second pass, the commit metadata is
-	// finalized, so we can determine the absolute indices into the commit metadata structure by
-	// adding offsets.
+	make_oracle_commit_meta_for_group(oracles, None)
+}
 
+/// Indexes committed oracles for a specific group (or all groups if `group_filter` is None).
+fn make_oracle_commit_meta_for_group<F: TowerField>(
+	oracles: &MultilinearOracleSet<F>,
+	group_filter: Option<u32>,
+) -> Result<(CommitMeta, SparseIndex<usize>), Error> {
 	#[derive(Clone)]
 	struct CommitIDFirstPass {
 		n_packed_vars: usize,
 		idx_in_bucket: usize,
 	}
 
-	// First pass: count the number of multilinears and index within buckets
 	let mut first_pass_index = SparseIndex::with_capacity(oracles.size());
 	let mut n_multilins_by_vars = ResizeableIndex::<usize>::new();
 	for oracle in oracles.polys() {
-		if matches!(oracle.variant, MultilinearPolyVariant::Committed) {
+		let matches = match (&oracle.variant, group_filter) {
+			(MultilinearPolyVariant::Committed { group }, Some(g)) => *group == g,
+			(MultilinearPolyVariant::Committed { .. }, None) => true,
+			_ => false,
+		};
+		if matches {
 			let n_packed_vars = n_packed_vars_for_committed_oracle(oracle);
 			let n_multilins_for_vars = n_multilins_by_vars.get_mut(n_packed_vars);
 
@@ -59,7 +71,6 @@ pub fn make_oracle_commit_meta<F: TowerField>(
 
 	let commit_meta = CommitMeta::new(n_multilins_by_vars.into_vec());
 
-	// Second pass: use commit_meta counts to finalized indices with offsets
 	let mut index = SparseIndex::with_capacity(oracles.size());
 	for id in oracles.ids() {
 		if let Some(CommitIDFirstPass {
@@ -73,6 +84,36 @@ pub fn make_oracle_commit_meta<F: TowerField>(
 	}
 
 	Ok((commit_meta, index))
+}
+
+/// Indexes committed oracles per commit group.
+///
+/// Returns a BTreeMap from group ID to (CommitMeta, SparseIndex) for each group.
+/// Also returns a mapping from oracle ID to group ID for routing eval claims.
+pub fn make_oracle_commit_meta_per_group<F: TowerField>(
+	oracles: &MultilinearOracleSet<F>,
+) -> Result<(BTreeMap<u32, CommitGroupMeta>, SparseIndex<u32>), Error> {
+	// First, discover all groups
+	let mut groups = std::collections::BTreeSet::new();
+	let mut oracle_to_group = SparseIndex::with_capacity(oracles.size());
+	for oracle in oracles.polys() {
+		if let MultilinearPolyVariant::Committed { group } = &oracle.variant {
+			groups.insert(*group);
+			oracle_to_group.set(oracle.id().index(), *group);
+		}
+	}
+
+	let mut result = BTreeMap::new();
+	for group in groups {
+		let (commit_meta, oracle_to_commit_index) =
+			make_oracle_commit_meta_for_group(oracles, Some(group))?;
+		result.insert(group, CommitGroupMeta {
+			commit_meta,
+			oracle_to_commit_index,
+		});
+	}
+
+	Ok((result, oracle_to_group))
 }
 
 /// Collects the committed multilinear witnesses from the witness index and returns them in order.

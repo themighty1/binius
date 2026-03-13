@@ -125,7 +125,7 @@ where
 	}
 
 	match &oracle.variant {
-		MultilinearPolyVariant::Committed => {
+		MultilinearPolyVariant::Committed { .. } => {
 			// Committed oracles don't need to be checked as they are allowed to contain any data
 			// here
 		}
