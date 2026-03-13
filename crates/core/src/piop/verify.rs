@@ -194,7 +194,10 @@ where
 		}
 		FriStrategy::Manual { target_log_dim, fold_arity } => {
 			let total_vars = commit_meta.total_vars();
-			let manual_log_batch = total_vars.saturating_sub(*target_log_dim);
+			// Use target_log_dim when total_vars is large enough, but ensure
+			// log_batch >= fold_arity (matching auto's floor for small total_vars).
+			let manual_log_batch = total_vars.saturating_sub(*target_log_dim)
+				.max(total_vars.min(*fold_arity));
 			let manual_log_dim = total_vars - manual_log_batch;
 			let log_ntt_size = (total_vars + log_inv_rate).max(20);
 			let ntt = SingleThreadedNTT::<FEncode>::new(log_ntt_size)?;
