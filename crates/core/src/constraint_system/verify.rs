@@ -6,7 +6,7 @@ use binius_field::{
 	BinaryField, PackedField, TowerField,
 	tower::{PackedTop, TowerFamily, TowerUnderlier},
 };
-use binius_ntt::SingleThreadedNTT;
+
 use binius_hash::PseudoCompressionFunction;
 use binius_math::{ArithExpr, CompositionPoly, EvaluationOrder};
 use binius_utils::{bail, checked_arithmetics::log2_ceil_usize};
@@ -57,7 +57,7 @@ pub fn verify<U, Tower, Hash, Compress, Challenger_>(
 	constraint_system: &ConstraintSystem<FExt<Tower>>,
 	log_inv_rate: usize,
 	security_bits: usize,
-	fold_arity: Option<usize>,
+	fri_strategy: &super::FriStrategy,
 	constraint_system_digest: &Output<Hash>,
 	boundaries: &[Boundary<FExt<Tower>>],
 	proof: Proof,
@@ -133,24 +133,13 @@ where
 		Some(meta) => (meta.commit_meta.clone(), meta.oracle_to_commit_index.clone()),
 		None => (piop::CommitMeta::new(vec![]), binius_utils::sparse_index::SparseIndex::with_capacity(0)),
 	};
-	let fri_params = match fold_arity {
-		Some(arity) => {
-			let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
-			piop::make_commit_params_with_constant_arity(
-				&ntt,
-				&commit_meta,
-				security_bits,
-				log_inv_rate,
-				arity,
-			)?
-		}
-		None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
-			&commit_meta,
-			&merkle_scheme,
-			security_bits,
-			log_inv_rate,
-		)?,
-	};
+	let fri_params = piop::make_commit_params_with_strategy::<_, FEncode<Tower>, _>(
+		&commit_meta,
+		&merkle_scheme,
+		security_bits,
+		log_inv_rate,
+		fri_strategy,
+	)?;
 
 	// Read group 0 commitment
 	let mut reader = transcript.message();
@@ -162,24 +151,13 @@ where
 		if group_id == 0 {
 			continue;
 		}
-		let sg_fri_params = match fold_arity {
-			Some(arity) => {
-				let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
-				piop::make_commit_params_with_constant_arity(
-					&ntt,
-					&group_meta.commit_meta,
-					security_bits,
-					log_inv_rate,
-					arity,
-				)?
-			}
-			None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
-				&group_meta.commit_meta,
-				&merkle_scheme,
-				security_bits,
-				log_inv_rate,
-			)?,
-		};
+		let sg_fri_params = piop::make_commit_params_with_strategy::<_, FEncode<Tower>, _>(
+			&group_meta.commit_meta,
+			&merkle_scheme,
+			security_bits,
+			log_inv_rate,
+			fri_strategy,
+		)?;
 		let sg_commitment = reader.read::<Output<Hash>>()?;
 		standalone_group_data.insert(group_id, (
 			group_meta.commit_meta.clone(),

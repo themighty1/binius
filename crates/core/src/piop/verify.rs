@@ -167,6 +167,61 @@ where
 	make_commit_params_with_constant_arity(&ntt, commit_meta, security_bits, log_inv_rate, arity)
 }
 
+/// Choose commit parameters based on a [`FriStrategy`].
+pub fn make_commit_params_with_strategy<F, FEncode, MTScheme>(
+	commit_meta: &CommitMeta,
+	merkle_scheme: &MTScheme,
+	security_bits: usize,
+	log_inv_rate: usize,
+	strategy: &crate::constraint_system::FriStrategy,
+) -> Result<FRIParams<F, FEncode>, Error>
+where
+	F: BinaryField + ExtensionField<FEncode>,
+	FEncode: BinaryField,
+	MTScheme: MerkleTreeScheme<F>,
+{
+	use crate::constraint_system::FriStrategy;
+	use crate::protocols::fri::calculate_n_test_queries;
+	use crate::reed_solomon::ReedSolomonCode;
+
+	match strategy {
+		FriStrategy::Auto => {
+			make_commit_params_with_optimal_arity(commit_meta, merkle_scheme, security_bits, log_inv_rate)
+		}
+		FriStrategy::ConstantArity(arity) => {
+			let ntt = SingleThreadedNTT::<FEncode>::new(FEncode::N_BITS)?;
+			make_commit_params_with_constant_arity(&ntt, commit_meta, security_bits, log_inv_rate, *arity)
+		}
+		FriStrategy::Manual { target_log_dim, fold_arity } => {
+			let total_vars = commit_meta.total_vars();
+			let manual_log_batch = total_vars.saturating_sub(*target_log_dim);
+			let manual_log_dim = total_vars - manual_log_batch;
+			let log_ntt_size = (total_vars + log_inv_rate).max(20);
+			let ntt = SingleThreadedNTT::<FEncode>::new(log_ntt_size)?;
+			let rs_code = ReedSolomonCode::<FEncode>::with_ntt_subspace(
+				&ntt, manual_log_dim, log_inv_rate,
+			)?;
+			let n_test_queries = calculate_n_test_queries::<F, FEncode>(security_bits, &rs_code)?;
+			let log_msg = manual_log_dim + manual_log_batch;
+			let cap_height = binius_utils::checked_arithmetics::log2_ceil_usize(n_test_queries);
+			let fold_arities: Vec<usize> = {
+				let first_arity = manual_log_batch.max(*fold_arity);
+				let total_needed = log_msg.saturating_sub(cap_height.saturating_sub(log_inv_rate));
+				let remaining = total_needed.saturating_sub(first_arity);
+				let mut arities = vec![first_arity];
+				let n_full = remaining / fold_arity;
+				arities.extend(vec![*fold_arity; n_full]);
+				let leftover = remaining - n_full * fold_arity;
+				if leftover > 0 {
+					arities.push(leftover);
+				}
+				arities
+			};
+			Ok(FRIParams::new(rs_code, manual_log_batch, fold_arities, n_test_queries)?)
+		}
+	}
+}
+
 /// A description of a sumcheck claim arising from a FRI PCS sumcheck.
 ///
 /// This is a description of a sumcheck claim with indices referencing into two slices of

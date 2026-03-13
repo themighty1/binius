@@ -86,7 +86,7 @@ pub fn prove<
 	constraint_system: &ConstraintSystem<FExt<Tower>>,
 	log_inv_rate: usize,
 	security_bits: usize,
-	fold_arity: Option<usize>,
+	fri_strategy: &super::FriStrategy,
 	constraint_system_digest: &Output<Hash::Digest>,
 	boundaries: &[Boundary<FExt<Tower>>],
 	table_sizes: &[usize],
@@ -228,24 +228,13 @@ where
 		&witness,
 	)?;
 
-	let fri_params = match fold_arity {
-		Some(arity) => {
-			let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
-			piop::make_commit_params_with_constant_arity(
-				&ntt,
-				&commit_meta,
-				security_bits,
-				log_inv_rate,
-				arity,
-			)?
-		}
-		None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
-			&commit_meta,
-			merkle_scheme,
-			security_bits,
-			log_inv_rate,
-		)?,
-	};
+	let fri_params = piop::make_commit_params_with_strategy::<_, FEncode<Tower>, _>(
+		&commit_meta,
+		merkle_scheme,
+		security_bits,
+		log_inv_rate,
+		fri_strategy,
+	)?;
 	let ntt = SingleThreadedNTT::with_subspace(fri_params.rs_code().subspace())?
 		.precompute_twiddles()
 		.multithreaded();
@@ -274,24 +263,13 @@ where
 			&oracles,
 			&witness,
 		)?;
-		let sg_fri_params = match fold_arity {
-			Some(arity) => {
-				let ntt = SingleThreadedNTT::<FEncode<Tower>>::new(FEncode::<Tower>::N_BITS)?;
-				piop::make_commit_params_with_constant_arity(
-					&ntt,
-					&group_meta.commit_meta,
-					security_bits,
-					log_inv_rate,
-					arity,
-				)?
-			}
-			None => piop::make_commit_params_with_optimal_arity::<_, FEncode<Tower>, _>(
-				&group_meta.commit_meta,
-				merkle_scheme,
-				security_bits,
-				log_inv_rate,
-			)?,
-		};
+		let sg_fri_params = piop::make_commit_params_with_strategy::<_, FEncode<Tower>, _>(
+			&group_meta.commit_meta,
+			merkle_scheme,
+			security_bits,
+			log_inv_rate,
+			fri_strategy,
+		)?;
 		let sg_ntt = SingleThreadedNTT::with_subspace(sg_fri_params.rs_code().subspace())?
 			.precompute_twiddles()
 			.multithreaded();

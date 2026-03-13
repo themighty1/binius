@@ -20,6 +20,18 @@ use exp::Exp;
 pub use prove::prove;
 pub use verify::verify;
 
+/// Strategy for constructing FRI parameters in prove/verify.
+#[derive(Debug, Clone)]
+pub enum FriStrategy {
+	/// Use `make_commit_params_with_optimal_arity` (binius default when fold_arity=None).
+	Auto,
+	/// Use `make_commit_params_with_constant_arity` with the given arity.
+	ConstantArity(usize),
+	/// Manual: `log_batch = total_vars - target_log_dim`, with the given fold_arity
+	/// for subsequent folds. First fold arity = max(log_batch, fold_arity).
+	Manual { target_log_dim: usize, fold_arity: usize },
+}
+
 use crate::{
 	constraint_system::error::Error,
 	oracle::{ConstraintSet, OracleId, SymbolicMultilinearOracleSet},
